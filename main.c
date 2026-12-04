@@ -40,7 +40,10 @@ handler_t *Signal(int signum, handler_t *handler, int flags)
 
 static int child_proc(void *args) {
     struct child_config *c = args;
-    sethostname(c->hostname, sizeof(c->hostname)); //TODO FIX SIZE
+    if (c->hostname != NULL) {
+        size_t size = strlen(c->hostname);
+        sethostname(c->hostname, size);
+    }
     setpgid(0, 0);
     execvp(c->argv[0], c->argv);
 
