@@ -22,6 +22,10 @@ struct child_config {
     int argc;
     char *mount_dir;
     char *hostname;
+    char *cpu;
+    char *mem;
+    char *pids;
+    char cgroup[PATH_MAX];
     char **argv;
 };
 
@@ -36,10 +40,52 @@ handler_t *Signal(int signum, handler_t *handler, int flags)
     if (flags != 0) action.sa_flags = flags;
 
     if (sigaction(signum, &action, &old_action) < 0) {
-        perror("gbsh → sigaction");
+        perror("miniDocker → sigaction");
         return SIG_ERR;
     }
     return old_action.sa_handler;
+}
+
+int write_file(char *path, char *text) {
+    int fd;
+
+    if ((fd = open(path, O_WRONLY)) == -1) {
+        perror("miniDocker -> open");
+        return -1;
+    }
+
+    size_t size = strlen(text);
+    if (write(fd, text, size) == -1) {
+        perror("miniDocker -> write");
+        return -1;
+    }
+
+    return 1;
+}
+
+int cgroup_init(char *path, pid_t pid) {
+    if (mkdir(path, 0755) == -1) {
+        perror("miniDocker -> mkdir ");
+        return -1;
+    }
+
+    snprintf(path,sizeof(path), "/sys/fs/cgroup/minidocker/%d", pid);
+
+    if (mkdir(path, 0755) == -1) {
+        perror("miniDocker -> mkdir ");
+        return -1;
+    }
+
+    snprintf(path,sizeof(path), "/sys/fs/cgroup/minidocker/%d/cgroup.subtree_control", pid);
+
+    if (write_file(path, "+cpu +pids +ram") == -1) {
+        fprintf(stderr, "miniDocker -> write_file: could not write\n");
+        return -1;
+    }
+
+    snprintf(config.cgroup, sizeof(config.cgroup), "/sys/fs/cgroup/minidocker/%d/cgroup.procs", pid);
+
+    return 1;
 }
 
 static int child_proc(void *args) {
@@ -105,6 +151,12 @@ static int child_proc(void *args) {
 int container_init() {
     pid_t pid;
     static char stack[STACK_SIZE];
+    char path[PATH_MAX];
+
+    strcpy("/sys/fs/cgroup/minidocker", path);
+    if (cgroup_init(path, getpid()) == -1) {
+        return -1;
+    }
 
     if ((pid = clone(child_proc, stack+STACK_SIZE, CLONE_NEWPID | CLONE_NEWUTS | SIGCHLD | CLONE_NEWNS, &config)) == -1) {
         perror("miniDocker -> clone");
