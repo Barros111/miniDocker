@@ -60,37 +60,80 @@ int write_file(char *path, char *text) {
         return -1;
     }
 
-    return 1;
+    close(fd);
+    return 0;
 }
 
 int cgroup_init(char *path, pid_t pid) {
-    if (mkdir(path, 0755) == -1) {
+    if (mkdir(path, 0755) == -1 && errno != EEXIST) {
         perror("miniDocker -> mkdir ");
         return -1;
     }
 
-    snprintf(path,sizeof(path), "/sys/fs/cgroup/minidocker/%d", pid);
-
-    if (mkdir(path, 0755) == -1) {
-        perror("miniDocker -> mkdir ");
-        return -1;
-    }
-
-    snprintf(path,sizeof(path), "/sys/fs/cgroup/minidocker/%d/cgroup.subtree_control", pid);
-
-    if (write_file(path, "+cpu +pids +ram") == -1) {
+    if (write_file("/sys/fs/cgroup/cgroup.subtree_control", "+cpu +pids +memory") == -1) {
         fprintf(stderr, "miniDocker -> write_file: could not write\n");
         return -1;
     }
 
-    snprintf(config.cgroup, sizeof(config.cgroup), "/sys/fs/cgroup/minidocker/%d/cgroup.procs", pid);
+    snprintf(path,PATH_MAX, "/sys/fs/cgroup/minidocker/%d", pid);
 
-    return 1;
+    if (mkdir(path, 0755) == -1) {
+        perror("miniDocker -> mkdir ");
+        return -1;
+    }
+
+    snprintf(path,PATH_MAX, "/sys/fs/cgroup/minidocker/%s", "cgroup.subtree_control");
+
+    if (write_file(path, "+cpu +pids +memory") == -1) {
+        fprintf(stderr, "miniDocker -> write_file: could not write\n");
+        return -1;
+    }
+
+    if (config.cpu != NULL) {
+        snprintf(path,PATH_MAX, "/sys/fs/cgroup/minidocker/%d/%s", pid, "cpu.max");
+        char *end;
+        char buf[28];
+
+        double f = strtod(config.cpu, &end);
+        long q = f * 100000;
+        snprintf(buf, sizeof(buf), "%ld %d", q, 100000);
+
+        if (write_file(path, buf) == -1) {
+            fprintf(stderr, "miniDocker -> write_file: could not write\n");
+            return -1;
+        }
+    }
+
+    if (config.pids != NULL) {
+        snprintf(path,PATH_MAX, "/sys/fs/cgroup/minidocker/%d/%s", pid, "pids.max");
+        if (write_file(path, config.pids) == -1) {
+            fprintf(stderr, "miniDocker -> write_file: could not write\n");
+            return -1;
+        }
+    }
+
+    if (config.mem != NULL) {
+        snprintf(path,PATH_MAX, "/sys/fs/cgroup/minidocker/%d/%s", pid, "memory.max");
+        if (write_file(path, config.mem) == -1) {
+            fprintf(stderr, "miniDocker -> write_file: could not write\n");
+            return -1;
+        }
+    }
+
+    snprintf(config.cgroup, PATH_MAX, "/sys/fs/cgroup/minidocker/%d/cgroup.procs", pid);
+
+    return 0;
 }
 
 static int child_proc(void *args) {
     char path[PATH_MAX];
     struct child_config *c = args;
+
+    if (write_file(c->cgroup, "0") == -1) {
+        fprintf(stderr, "miniDocker -> write_file: could not write\n");
+        return -1;
+    }
+
     if (c->hostname != NULL) {
         size_t size = strlen(c->hostname);
         sethostname(c->hostname, size);
@@ -153,7 +196,7 @@ int container_init() {
     static char stack[STACK_SIZE];
     char path[PATH_MAX];
 
-    strcpy("/sys/fs/cgroup/minidocker", path);
+    strcpy(path, "/sys/fs/cgroup/minidocker");
     if (cgroup_init(path, getpid()) == -1) {
         return -1;
     }
@@ -192,11 +235,21 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    //TODO add cgroup options c m p
     if (!strcmp(argv[1], "run")) {
         while ((option = getopt(argc-1, argv+1, "+n:m:p:c:")) != -1) {
             switch (option) {
                 case 'n':
                     config.hostname = optarg;
+                    break;
+                case 'c':
+                    config.cpu = optarg;
+                    break;
+                case 'm':
+                    config.mem = optarg;
+                    break;
+                case 'p':
+                    config.pids = optarg;
                     break;
                 default:
                     fprintf(stderr, "miniDocker -> bad arguments\n");
